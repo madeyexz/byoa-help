@@ -21,7 +21,17 @@ export const JOB_MS = 3 * 60_000
 /** The most feedback notes one job may log, and all jobs in a day. */
 export const FEEDBACK_PER_JOB = 3, FEEDBACK_PER_DAY = 200
 const HOUR = 3_600_000, FORGET_MS = HOUR, STALE_JOB_MS = 6 * 60_000
-const TODAY_USED = "The help agent has answered all it can today. Come back tomorrow, or read the docs."
+/** How long the traces table keeps an answer. */
+export const TRACE_DAYS = 90
+// What the visitor reads when the help agent cannot answer, and why. `{time}` is a time that the page shows in the
+// visitor's own time zone (`until`).
+export const SAY = {
+  offline: "I'm offline: the developer's ChatGPT sign-in, which I run on, has expired, and they need to sign me in again. Until then, the [docs](https://byoa.rippling.computer/docs) have the answers.",
+  resting: "I'm resting: the developer's ChatGPT plan, which pays for my answers, reached its usage limit. I can answer again at {time}. Until then, the [docs](https://byoa.rippling.computer/docs) have the answers.",
+  today: "I've answered all I can today: to keep this demo's cost small, I get 2 sandbox-hours and 300 answers a day. I'm back at {time}.",
+  hour: "You've sent {n} messages in the last hour, the most for one visitor. You can ask again at {time}.",
+}
+const nextUtcDay = () => { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime() }
 
 export function checkVisitor(visitor: string) {
   if (!/^[0-9a-f]{32}$/.test(visitor)) throw new ConvexError('bad visitor id')
@@ -36,8 +46,9 @@ async function usage(ctx: QueryCtx) {
   const queued = await ctx.db.query('jobs').withIndex('by_state', (q) => q.eq('state', 'queued')).collect()
   const d = await day(ctx)
   const ms = (d?.ms ?? 0) + running.reduce((n, j) => n + now - (j.started ?? now), 0)
-  const offline = (await ctx.db.query('status').first())?.offline ?? false
-  return { ...l, used: running.length, queued, busy: ms >= l.budgetHours * HOUR || (d?.jobs ?? 0) >= l.perDay, offline }
+  const s = await ctx.db.query('status').first()
+  const restingUntil = s?.restingUntil && s.restingUntil > now ? s.restingUntil : undefined
+  return { ...l, used: running.length, queued, busy: ms >= l.budgetHours * HOUR || (d?.jobs ?? 0) >= l.perDay, offline: s?.offline ?? false, restingUntil }
 }
 
 async function addUsage(ctx: MutationCtx, ms: number, jobs: number) {
@@ -57,6 +68,8 @@ async function seen(ctx: MutationCtx, visitor: string) {
 async function pump(ctx: MutationCtx) {
   const u = await usage(ctx)
   let free = u.max - u.used
+  // no job starts while the owner's plan cannot answer (setOffline, setResting fail the line instead)
+  if (u.offline || u.restingUntil) return
   for (const j of u.queued) {
     if (free-- <= 0) break
     await ctx.db.patch(j._id, { state: 'running', started: Date.now() })
@@ -77,9 +90,11 @@ export const view = query({
     const open = job && (job.state === 'queued' || job.state === 'running') ? job : null
     const events = open ? (await ctx.db.query('events').withIndex('by_job', (q) => q.eq('job', open._id)).collect()).map((r) => JSON.parse(r.e)) : []
     return {
-      messages: messages.map((m) => ({ role: m.role, text: m.text, at: m.at, ok: m.ok })),
-      job: open && { state: open.state, ahead: open.state === 'queued' ? u.queued.filter((j) => j.at < open.at).length : 0, events },
-      load: { running: u.used, max: u.max, queued: u.queued.length, busy: u.busy, offline: u.offline },
+      messages: messages.map((m) => ({ role: m.role, text: m.text, at: m.at, ok: m.ok, until: m.until, timing: m.timing })),
+      job: open && { state: open.state, ahead: open.state === 'queued' ? u.queued.filter((j) => j.at < open.at).length : 0, started: open.started, events },
+      // why the agent cannot answer now, if it cannot: what the page shows in place of the chips
+      status: u.offline ? { text: SAY.offline } : u.restingUntil ? { text: SAY.resting, until: u.restingUntil } : u.busy ? { text: SAY.today, until: nextUtcDay() } : null,
+      load: { running: u.used, max: u.max, queued: u.queued.length },
     }
   },
 })
@@ -87,16 +102,17 @@ export const view = query({
 /** A message to the agent; a job answers it. Returns why the help agent refused it, if it did. */
 export const ask = mutation({
   args: { visitor: v.string(), text: v.string(), page: v.optional(v.string()) },
-  handler: async (ctx, a): Promise<{ error?: string }> => {
+  handler: async (ctx, a): Promise<{ error?: string; until?: number }> => {
     await seen(ctx, a.visitor)
     const text = a.text.trim(), u = await usage(ctx)
     if (!text) return { error: 'Write a question first.' }
     if (text.length > u.maxChars) return { error: `Please keep a message under ${u.maxChars} characters.` }
-    if (u.offline) return refused(ctx, a.visitor, 'The help agent is offline right now. The docs have the answers too.')
-    if (u.busy) return refused(ctx, a.visitor, TODAY_USED)
+    if (u.offline) return refused(ctx, a.visitor, SAY.offline)
+    if (u.restingUntil) return refused(ctx, a.visitor, SAY.resting, u.restingUntil)
+    if (u.busy) return refused(ctx, a.visitor, SAY.today, nextUtcDay())
     const mine = await ctx.db.query('jobs').withIndex('by_visitor', (q) => q.eq('visitor', a.visitor).gt('at', Date.now() - HOUR)).collect()
     if (mine.some((j) => j.state === 'queued' || j.state === 'running')) return { error: 'The agent is still answering your last message.' }
-    if (mine.length >= u.perHour) return refused(ctx, a.visitor, 'That is a lot of questions for one hour. Please try again later.')
+    if (mine.length >= u.perHour) return refused(ctx, a.visitor, SAY.hour.replace('{n}', String(u.perHour)), Math.min(...mine.map((j) => j.at)) + HOUR)
     const page = a.page && /^\/[\w\-./#]{0,120}$/.test(a.page) ? a.page : undefined
     await ctx.db.insert('messages', { visitor: a.visitor, role: 'visitor', text, at: Date.now() })
     await ctx.db.insert('jobs', { visitor: a.visitor, text, page, state: 'queued', at: Date.now() })
@@ -118,9 +134,9 @@ export const clear = mutation({
   },
 })
 
-async function refused(ctx: MutationCtx, visitor: string, error: string) {
+async function refused(ctx: MutationCtx, visitor: string, error: string, until?: number) {
   await ctx.scheduler.runAfter(0, internal.track.send, { visitor, event: 'help_refused', properties: { error } })
-  return { error }
+  return until ? { error, until } : { error }
 }
 
 // ---- for the actions (agents.ts) and byoa's proxy (lib.ts)
@@ -133,16 +149,25 @@ export const event = internalMutation({
 })
 
 export const endJob = internalMutation({
-  args: { job: v.id('jobs'), ok: v.boolean(), answer: v.string() },
-  handler: async (ctx, a) => {
+  args: { job: v.id('jobs'), ok: v.boolean(), answer: v.string(), until: v.optional(v.number()), sandboxMs: v.optional(v.number()), codexMs: v.optional(v.number()) },
+  // false when the sweep failed the job already, which then recorded it
+  handler: async (ctx, a): Promise<boolean> => {
     const j = await ctx.db.get(a.job)
-    if (!j || j.state !== 'running') return
+    if (!j || j.state !== 'running') return false
+    const total = Date.now() - (j.started ?? j.at)
     await ctx.db.patch(a.job, { state: a.ok ? 'done' : 'failed', ended: Date.now() })
-    await ctx.db.insert('messages', { visitor: j.visitor, role: 'agent', text: a.answer, at: Date.now(), ok: a.ok })
+    await ctx.db.insert('messages', { visitor: j.visitor, role: 'agent', text: a.answer, at: Date.now(), ok: a.ok, until: a.until, timing: { total, sandbox: a.sandboxMs, codex: a.codexMs } })
     for (const e of await ctx.db.query('events').withIndex('by_job', (q) => q.eq('job', a.job)).collect()) await ctx.db.delete(e._id)
     await addUsage(ctx, Date.now() - (j.started ?? Date.now()), 1)
     await pump(ctx)
+    return true
   },
+})
+
+/** The trace of one answer (agents.runJob), or of a job that the sweep failed. */
+export const trace = internalMutation({
+  args: { trace: v.any() },
+  handler: async (ctx, { trace }) => { await ctx.db.insert('traces', trace) },
 })
 
 /** log_feedback, from byoa's proxy: a note for byoa's maintainer, within the limits. */
@@ -154,17 +179,40 @@ export const logFeedback = internalMutation({
     const todays = await ctx.db.query('feedback').withIndex('by_at', (q) => q.gt('at', Date.now() - 24 * HOUR)).take(FEEDBACK_PER_DAY)
     if (todays.length >= FEEDBACK_PER_DAY) throw new ConvexError('The feedback log is full for today. Ask the visitor to open a GitHub issue.')
     await ctx.db.insert('feedback', { ...a, at: Date.now() })
+    await ctx.scheduler.runAfter(0, internal.track.send, { visitor: a.job, event: 'help_feedback', properties: { kind: a.kind, page: a.page } })
     return 'Logged. byoa\'s maintainer reads every note.'
   },
 })
 
-/** The owner's ChatGPT login works again (a sign-in), or stopped working (a job's error). */
+/** The jobs in line cannot run while the owner's plan cannot answer: each gets the reason as its answer. */
+async function failLine(ctx: MutationCtx, text: string, until?: number) {
+  for (const j of await ctx.db.query('jobs').withIndex('by_state', (q) => q.eq('state', 'queued')).collect()) {
+    await ctx.db.patch(j._id, { state: 'failed', ended: Date.now() })
+    await ctx.db.insert('messages', { visitor: j.visitor, role: 'agent', text, at: Date.now(), ok: false, until })
+  }
+}
+async function setStatus(ctx: MutationCtx, p: { offline?: boolean; restingUntil?: number }) {
+  const s = await ctx.db.query('status').first()
+  if (s) await ctx.db.patch(s._id, { ...p, at: Date.now() })
+  else await ctx.db.insert('status', { offline: false, ...p, at: Date.now() })
+}
+
+/** The owner's ChatGPT login works again (a sign-in, which also ends a rest), or stopped working (a job's error). */
 export const setOffline = internalMutation({
   args: { offline: v.boolean() },
   handler: async (ctx, { offline }) => {
-    const s = await ctx.db.query('status').first()
-    if (s) await ctx.db.patch(s._id, { offline, at: Date.now() })
-    else await ctx.db.insert('status', { offline, at: Date.now() })
+    await setStatus(ctx, offline ? { offline } : { offline, restingUntil: undefined })
+    if (offline) await failLine(ctx, SAY.offline)
+    else await pump(ctx)
+  },
+})
+
+/** The owner's ChatGPT plan reached its usage limit, which resets at `until` (a job's error). */
+export const setResting = internalMutation({
+  args: { until: v.number() },
+  handler: async (ctx, { until }) => {
+    await setStatus(ctx, { restingUntil: until })
+    await failLine(ctx, SAY.resting, until)
   },
 })
 
@@ -184,9 +232,13 @@ export const sweep = internalMutation({
     for (const j of await ctx.db.query('jobs').withIndex('by_state', (q) => q.eq('state', 'running')).collect()) {
       if ((j.started ?? now) > now - STALE_JOB_MS) continue
       await ctx.db.patch(j._id, { state: 'failed', ended: now })
-      await ctx.db.insert('messages', { visitor: j.visitor, role: 'agent', text: 'Sorry, that took too long. Please ask again.', at: now, ok: false })
+      await ctx.db.insert('messages', { visitor: j.visitor, role: 'agent', text: "That took too long, and my job stopped. Please ask again.", at: now, ok: false })
       await addUsage(ctx, JOB_MS, 1)
+      // the job's action died, so nothing else records it: a trace here and in PostHog
+      await ctx.scheduler.runAfter(0, internal.track.timeout, { visitor: j.visitor, job: j._id, page: j.page, question: j.text, waited: (j.started ?? j.at) - j.at, total: now - (j.started ?? now) })
     }
+    // traces older than TRACE_DAYS
+    for (const t of await ctx.db.query('traces').withIndex('by_at', (q) => q.lt('at', now - TRACE_DAYS * 24 * HOUR)).take(200)) await ctx.db.delete(t._id)
     for (const r of await ctx.db.query('visitors').withIndex('by_seen', (q) => q.lt('seen', now - FORGET_MS)).take(20)) {
       // not again for 10 minutes, while the action runs (it deletes the visitor at the end)
       await ctx.db.patch(r._id, { seen: now - FORGET_MS + 10 * 60_000 })

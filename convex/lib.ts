@@ -11,6 +11,9 @@ import type { ActionCtx } from './_generated/server.js'
 import { JOB_MS } from './help.ts'
 import { FEEDBACK_TOOL, KINDS } from './prompt.ts'
 
+/** The model and effort of every job: MODEL and EFFORT on the deployment, else gpt-6-luna at low effort. */
+export const modelChoice = () => ({ model: process.env.MODEL || 'gpt-6-luna', effort: process.env.EFFORT || 'low' })
+
 /** The byoa user whose ChatGPT login every job uses. */
 export const OWNER = 'owner'
 
@@ -28,7 +31,7 @@ export function agentsFor(ctx: Pick<ActionCtx, 'runQuery' | 'runMutation'>, sand
     proxyUrl: `${site}/byoa/mcp`,
     oauth: { redirectUrl: `${site}/byoa/callback`, clientName: 'byoa help agent' },
     jobTimeoutMs: JOB_MS,
-    models: { codex: { model: process.env.MODEL || 'gpt-6-luna', effort: process.env.EFFORT || 'low' } },
+    models: { codex: modelChoice() },
     // one job of a visitor at a time (help.ask), so a job never waits long for its conversation's sandbox
     waitMs: 60_000,
     tools: {

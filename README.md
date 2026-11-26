@@ -2,7 +2,8 @@
 
 The help agent in the corner of [byoa.rippling.computer](https://byoa.rippling.computer). A visitor asks a question, and Codex
 answers it in an E2B sandbox, run by [byoa](https://github.com/madeyexz/byoa). Codex reads byoa's docs and code there, and it
-can log the visitor's feedback for byoa's maintainer.
+can log the visitor's feedback, and the questions it could not answer, for byoa's maintainer. While the chat is closed, the robot
+says so in a speech bubble.
 
 - **Backend:** Convex (`convex/`). Jobs and the owner's sign-in run as Node actions (`agents.ts`). byoa's MCP proxy is an HTTP
   action (`http.ts`), and it serves the agent's one tool, `log_feedback`. The rules and limits are in `help.ts`, and the agent's
@@ -35,8 +36,33 @@ These are deployment settings, with their defaults:
 | `MAX_CHARS` | 2000 | Length of one message. |
 
 A job runs for 3 minutes at most. Each job may log 3 feedback notes, and all jobs together may log 200 a day. An hour after a
-visitor's last request, their chat, sandbox and Codex session are deleted. Feedback stays, with no visitor id. When the
-owner's login stops working, the chat says that it is offline until the next sign-in.
+visitor's last request, their chat, sandbox and Codex session are deleted. Feedback and traces stay, with no visitor id.
+
+## When it cannot answer
+
+The chat tells the visitor why, and when it can answer again, in their own time zone:
+
+- **Offline:** the owner's ChatGPT login expired or was signed out. No job starts until the next sign-in.
+- **Resting:** the owner's plan reached its usage limit. `convex/limit.ts` reads Codex's "You've hit your usage limit …
+  try again at …" (byoa passes on only the text), and no job starts until that time, or 30 minutes when the text names
+  none. A new sign-in also ends it. Jobs in line get the same answer.
+- **Today's limits** (`BUDGET_HOURS`, `DAILY_JOBS`): back at midnight UTC. **The visitor's limit** (`PER_HOUR`): back an
+  hour after their first message of the hour.
+- **A full line** waits, and shows how many are ahead. A sandbox that does not start, a job over 3 minutes, and other
+  Codex errors each get their own sentence.
+
+While a job runs, the chat shows its steps: starting the sandbox and Codex (with a timer), "Sandbox ready in N s, starting
+Codex now", then each command Codex runs. Each answer shows its time: in all, until the sandbox was ready, and Codex's.
+
+## Traces
+
+- **Convex, table `traces`, 90 days** (`TRACE_DAYS`): one row per answer with the question, the page, each tool call with
+  its input and output (2000 characters each), the answer or why it failed, tokens, and the time of each step. `visitor`
+  is a hash of the visitor id, the same for one chat. Read it in the dashboard or with `npx convex data traces`.
+- **PostHog, LLM analytics, metadata only:** an `$ai_trace` per answer (its id is the Convex job id; latency, waiting,
+  sandbox and Codex time, page, error, tool calls, lengths), an `$ai_generation` with the tokens, an `$ai_span` per tool
+  call, `help_answer`, `help_refused` and `help_feedback`. The distinct id is a hash, with no person profile and no
+  location lookup. A job that the sweep fails sends a trace with the error `timeout`.
 
 ## Run it
 

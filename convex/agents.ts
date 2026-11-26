@@ -7,7 +7,9 @@ import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
 import type { Doc } from './_generated/dataModel.js'
 import { internalAction, type ActionCtx } from './_generated/server.js'
-import { agentsFor, OWNER } from './lib.ts'
+import { agentsFor, modelChoice, OWNER } from './lib.ts'
+import { JOB_MS, SAY } from './help.ts'
+import { resetTime, USAGE_LIMIT } from './limit.ts'
 import { AGENTS_MD } from './prompt.ts'
 
 /** The template with byoa's repository in it (scripts/template.ts). */
@@ -16,13 +18,25 @@ const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox())
 /** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or E2B. */
 const conversation = (visitor: string) => createHash('sha256').update(`byoa-help:${visitor}`).digest('hex').slice(0, 32)
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
-const OFFLINE = 'The help agent is offline right now. The docs have the answers too: https://byoa.rippling.computer/docs'
 
-/** What the page shows while the agent works: what it reads and runs, and its words, clipped. Tool output stays here. */
-function forPage(e: any): unknown | undefined {
-  if (e.type === 'tool_call') return { type: e.type, name: e.name, server: e.server, input: clip(JSON.stringify(e.input ?? ''), 300) }
-  if (e.type === 'text') return { type: e.type, text: clip(e.text, 2000) }
-  if (e.type === 'start' || e.type === 'error') return { type: e.type, ...(e.message ? { message: clip(e.message, 300) } : {}) }
+/** What the page shows while the agent works: what it reads and runs, and its words, clipped, each with its time in
+ *  ms since the job started (`t`). Tool output stays here. `start`: byoa has the sandbox ready and starts Codex. */
+function forPage(e: any, t: number): unknown | undefined {
+  if (e.type === 'tool_call') return { type: e.type, t, name: e.name, server: e.server, input: clip(JSON.stringify(e.input ?? ''), 300) }
+  if (e.type === 'text') return { type: e.type, t, text: clip(e.text, 2000) }
+  if (e.type === 'start') return { type: e.type, t, resumed: !!e.resumed }
+  if (e.type === 'error') return { type: e.type, t, ...(e.code ? { code: e.code } : {}) }
+}
+
+/** What the visitor reads when the job failed, and why; `until` for a {time} in it. */
+function failure(errors: { code?: string; message: string }[], ms: number): { text: string; until?: number; why: string } {
+  if (errors.some((e) => e.code === 'signed-out' || e.code === 'expired')) return { text: SAY.offline, why: 'offline' }
+  const used = errors.find((e) => USAGE_LIMIT.test(e.message))
+  if (used) { const until = resetTime(used.message); return { text: SAY.resting, until, why: 'usage-limit' } }
+  if (ms >= JOB_MS - 5_000) return { text: "That took longer than my 3-minute limit, so I stopped. Please try a narrower question.", why: 'timeout' }
+  if (errors.some((e) => e.code === 'sandbox')) return { text: "I couldn't get my sandbox running: the sandbox service is full or had an error. Please ask again in a minute.", why: 'sandbox' }
+  const m = errors.at(-1)?.message
+  return { text: `Something went wrong while I worked on that${m ? ` (${clip(m.replace(/\s+/g, ' '), 160)})` : ''}. Please ask again.`, why: 'harness' }
 }
 
 /** One job that help.pump started: Codex answers the visitor's message in their conversation, read-only, with
@@ -32,24 +46,53 @@ export const runJob = internalAction({
   handler: async (ctx, { job }): Promise<void> => {
     const j: Doc<'jobs'> | null = await ctx.runQuery(internal.help.job, { job })
     if (!j || j.state !== 'running') return
-    let n = 0, ok = false, answer = '', last = '', offline = false, usage: unknown
+    let n = 0, ok = false, answer = '', last = '', usage: any, ready: number | undefined, resumed: boolean | undefined
+    const errors: { code?: string; message: string }[] = []
+    // the trace's steps: each tool call, with its result when it comes
+    const steps: { t: number; name: string; server?: string; input: string; ok?: boolean; output?: string; ms?: number }[] = []
+    const calls = new Map<string, (typeof steps)[number]>()
+    const t0 = j.started ?? Date.now()
     const task = `${j.page ? `(The visitor is on ${j.page}.)\n\n` : ''}${j.text}`
     try {
       for await (const e of agents(ctx).run(OWNER, { harness: 'codex', task, conversation: conversation(j.visitor), mcp: ['help'], access: 'read-only', setup: { agentsMd: AGENTS_MD } })) {
-        const p = forPage(e)
+        const t = Date.now() - t0
+        if (e.type === 'start') { ready = t; resumed = e.resumed }
+        if (e.type === 'tool_call') { const s = { t, name: e.name, server: e.server, input: clip(typeof e.input === 'string' ? e.input : JSON.stringify(e.input ?? ''), 2000) }; steps.push(s); calls.set(e.id, s) }
+        if (e.type === 'tool_result') { const s = calls.get(e.id); if (s) Object.assign(s, { ok: e.ok, output: clip(e.output, 2000), ms: t - s.t }) }
+        const p = forPage(e, t)
         if (p) await ctx.runMutation(internal.help.event, { job, n: n++, e: JSON.stringify(p) })
         if (e.type === 'text') last = e.text
-        if (e.type === 'error' && (e.code === 'signed-out' || e.code === 'expired')) offline = true
-        if (e.type === 'end') { ok = e.ok; answer = e.result ?? ''; usage = e.usage }
+        if (e.type === 'error') errors.push({ code: e.code, message: e.message })
+        if (e.type === 'end') { ok = e.ok; answer = e.result ?? ''; usage = e.usage; if (!e.ok && e.result) errors.push({ message: e.result }) }
       }
     } catch (e) {
+      errors.push({ code: 'sandbox', message: (e as Error).message })
       console.error('job', (e as Error).message)
     }
-    if (offline) await ctx.runMutation(internal.help.setOffline, { offline: true })
+    const ms = Date.now() - t0
     answer = (answer || last).trim()
-    if (!ok || !answer) answer = offline ? OFFLINE : 'Sorry, something went wrong while I worked on that. Please ask again.'
-    await ctx.runMutation(internal.help.endJob, { job, ok: ok && !offline, answer: clip(answer, 12_000) })
-    await ctx.scheduler.runAfter(0, internal.track.send, { visitor: j.visitor, event: 'help_answer', properties: { ok, offline, page: j.page, seconds: Math.round((Date.now() - (j.started ?? j.at)) / 1000), waitedSeconds: Math.round(((j.started ?? j.at) - j.at) / 1000), usage } })
+    const failed = !ok || !answer ? failure(errors, ms) : undefined
+    if (failed?.why === 'offline') await ctx.runMutation(internal.help.setOffline, { offline: true })
+    if (failed?.why === 'usage-limit') await ctx.runMutation(internal.help.setResting, { until: failed.until! })
+    const recorded: boolean = await ctx.runMutation(internal.help.endJob, {
+      job, ok: !failed, answer: failed ? failed.text : clip(answer, 12_000), until: failed?.until,
+      sandboxMs: ready, codexMs: ready === undefined ? undefined : ms - ready,
+    })
+    if (recorded) {
+      const trace = {
+        at: Date.now(), visitor: conversation(j.visitor), page: j.page, question: j.text, answer: clip(answer || failed?.text || '', 12_000), ok: !failed,
+        failure: failed?.why, error: failed ? clip(errors.at(-1)?.message ?? '', 2000) : undefined, resumed, ...modelChoice(), steps,
+        usage: usage ? { input: usage.input, output: usage.output, cached: usage.cached } : undefined,
+        timing: { waited: t0 - j.at, total: ms, sandbox: ready, codex: ready === undefined ? undefined : ms - ready },
+      }
+      await ctx.runMutation(internal.help.trace, { trace })
+      await ctx.scheduler.runAfter(0, internal.track.trace, { visitor: j.visitor, job, trace })
+    }
+    await ctx.scheduler.runAfter(0, internal.track.send, { visitor: j.visitor, event: 'help_answer', properties: {
+      ok: !failed, failure: failed?.why, error: failed ? clip(errors.at(-1)?.message ?? '', 300) : undefined, page: j.page,
+      seconds: Math.round(ms / 1000), sandboxSeconds: ready === undefined ? undefined : Math.round(ready / 100) / 10,
+      codexSeconds: ready === undefined ? undefined : Math.round((ms - ready) / 100) / 10, waitedSeconds: Math.round((t0 - j.at) / 1000), usage,
+    } })
   },
 })
 
