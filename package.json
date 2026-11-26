@@ -14,7 +14,7 @@
     "template": "node scripts/template.ts"
   },
   "dependencies": {
-    "@madeyexz/byoa": "github:madeyexz/byoa#e5898f95c80a39227f6b2c3ca8142b3a04e5d8f5",
+    "@madeyexz/byoa": "github:madeyexz/byoa#55af199eef4529d5a30124879717c7b1d625b654",
     "convex": "^1.51.0",
     "e2b": "^2.64.0"
   },
