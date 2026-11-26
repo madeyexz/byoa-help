@@ -43,9 +43,10 @@ visitor's last request, their chat, sandbox and Codex session are deleted. Feedb
 The chat tells the visitor why, and when it can answer again, in their own time zone:
 
 - **Offline:** the owner's ChatGPT login expired or was signed out. No job starts until the next sign-in.
-- **Resting:** the owner's plan reached its usage limit. `convex/limit.ts` reads Codex's "You've hit your usage limit …
-  try again at …" (byoa passes on only the text), and no job starts until that time, or 30 minutes when the text names
-  none. A new sign-in also ends it. Jobs in line get the same answer.
+- **Resting:** the owner's plan reached its usage limit. byoa ends the job with the code `usage-limit` and keeps it
+  until the plan resets (Codex's own reset time, else 15 minutes); `agents.usageLimit` gives that time, and no job
+  starts until then. A new sign-in also ends it. Jobs in line get the same answer.
+- **Busy:** OpenAI refused for now (byoa's `rate-limited`): ask again in a minute.
 - **Today's limits** (`BUDGET_HOURS`, `DAILY_JOBS`): back at midnight UTC. **The visitor's limit** (`PER_HOUR`): back an
   hour after their first message of the hour.
 - **A full line** waits, and shows how many are ahead. A sandbox that does not start, a job over 3 minutes, and other

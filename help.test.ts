@@ -14,7 +14,6 @@ const modules = {
   '/convex/_generated/api.js': () => import('./convex/_generated/api.js'),
   '/convex/help.ts': () => import('./convex/help.ts'),
   '/convex/track.ts': () => import('./convex/track.ts'),
-  '/convex/limit.ts': () => import('./convex/limit.ts'),
   '/convex/agents.ts': async () => ({ runJob: stub('runJob'), forget: stub('forget') }),
 }
 const A = 'a'.repeat(32), B = 'b'.repeat(32), C = 'c'.repeat(32)
@@ -101,21 +100,6 @@ test('a used-up plan: the agent rests until the reset, the line gets the reason,
   assert.equal((await view(t, C)).status, null)
   assert.deepEqual(await t.mutation(api.help.ask, { visitor: C, text: 'three' }), {})
   delete process.env.MAX_SANDBOXES
-})
-
-test('the reset time from Codex\'s usage-limit text, in UTC', async () => {
-  const { resetTime, USAGE_LIMIT } = await import('./convex/limit.ts')
-  const now = Date.UTC(2026, 10, 26, 16, 0)
-  const text = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at Nov 27th, 2026 3:05 PM."
-  assert.ok(USAGE_LIMIT.test(text))
-  assert.equal(resetTime(text, now), Date.UTC(2026, 10, 27, 15, 5))
-  // a time that passed today is tomorrow's; 12 AM is midnight; a 24-hour time works too
-  assert.equal(resetTime("You've hit your usage limit. Try again at 3:05 PM.", now), Date.UTC(2026, 10, 27, 15, 5))
-  assert.equal(resetTime("You've hit your usage limit, try again at 12:30 AM.", now), Date.UTC(2026, 10, 27, 0, 30))
-  assert.equal(resetTime("You've hit your usage limit. Try again at 17:45.", now), Date.UTC(2026, 10, 26, 17, 45))
-  // no time it can read: 30 minutes
-  assert.equal(resetTime("You've hit your usage limit.", now), now + 30 * 60_000)
-  assert.ok(!USAGE_LIMIT.test('rate limit exceeded: retry'))
 })
 
 test('feedback: a few notes a job, kept when the visitor is forgotten', async () => {

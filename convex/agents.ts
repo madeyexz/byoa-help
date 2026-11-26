@@ -9,7 +9,6 @@ import type { Doc } from './_generated/dataModel.js'
 import { internalAction, type ActionCtx } from './_generated/server.js'
 import { agentsFor, modelChoice, OWNER } from './lib.ts'
 import { JOB_MS, SAY } from './help.ts'
-import { resetTime, USAGE_LIMIT } from './limit.ts'
 import { AGENTS_MD } from './prompt.ts'
 
 /** The template with byoa's repository in it (scripts/template.ts). */
@@ -28,11 +27,12 @@ function forPage(e: any, t: number): unknown | undefined {
   if (e.type === 'error') return { type: e.type, t, ...(e.code ? { code: e.code } : {}) }
 }
 
-/** What the visitor reads when the job failed, and why; `until` for a {time} in it. */
-function failure(errors: { code?: string; message: string }[], ms: number): { text: string; until?: number; why: string } {
+/** What the visitor reads when the job failed, and why; `until` for a {time} in it. `rest`: when byoa runs the
+ *  owner's jobs again after a used-up plan (agents.usageLimit). */
+function failure(errors: { code?: string; message: string }[], ms: number, rest?: number): { text: string; until?: number; why: string } {
   if (errors.some((e) => e.code === 'signed-out' || e.code === 'expired')) return { text: SAY.offline, why: 'offline' }
-  const used = errors.find((e) => USAGE_LIMIT.test(e.message))
-  if (used) { const until = resetTime(used.message); return { text: SAY.resting, until, why: 'usage-limit' } }
+  if (errors.some((e) => e.code === 'usage-limit')) return { text: SAY.resting, until: rest ?? Date.now() + 15 * 60_000, why: 'usage-limit' }
+  if (errors.some((e) => e.code === 'rate-limited')) return { text: "OpenAI is busy or refused for now (too many requests). Please ask again in a minute.", why: 'rate-limited' }
   if (ms >= JOB_MS - 5_000) return { text: "That took longer than my 3-minute limit, so I stopped. Please try a narrower question.", why: 'timeout' }
   if (errors.some((e) => e.code === 'sandbox')) return { text: "I couldn't get my sandbox running: the sandbox service is full or had an error. Please ask again in a minute.", why: 'sandbox' }
   const m = errors.at(-1)?.message
@@ -48,13 +48,14 @@ export const runJob = internalAction({
     if (!j || j.state !== 'running') return
     let n = 0, ok = false, answer = '', last = '', usage: any, ready: number | undefined, resumed: boolean | undefined
     const errors: { code?: string; message: string }[] = []
+    const a = agents(ctx)
     // the trace's steps: each tool call, with its result when it comes
     const steps: { t: number; name: string; server?: string; input: string; ok?: boolean; output?: string; ms?: number }[] = []
     const calls = new Map<string, (typeof steps)[number]>()
     const t0 = j.started ?? Date.now()
     const task = `${j.page ? `(The visitor is on ${j.page}.)\n\n` : ''}${j.text}`
     try {
-      for await (const e of agents(ctx).run(OWNER, { harness: 'codex', task, conversation: conversation(j.visitor), mcp: ['help'], access: 'read-only', setup: { agentsMd: AGENTS_MD } })) {
+      for await (const e of a.run(OWNER, { harness: 'codex', task, conversation: conversation(j.visitor), mcp: ['help'], access: 'read-only', setup: { agentsMd: AGENTS_MD } })) {
         const t = Date.now() - t0
         if (e.type === 'start') { ready = t; resumed = e.resumed }
         if (e.type === 'tool_call') { const s = { t, name: e.name, server: e.server, input: clip(typeof e.input === 'string' ? e.input : JSON.stringify(e.input ?? ''), 2000) }; steps.push(s); calls.set(e.id, s) }
@@ -71,7 +72,9 @@ export const runJob = internalAction({
     }
     const ms = Date.now() - t0
     answer = (answer || last).trim()
-    const failed = !ok || !answer ? failure(errors, ms) : undefined
+    // a used-up plan: byoa keeps it until the plan resets (Codex's own time, else 15 minutes) and starts no job until then
+    const rest = errors.some((e) => e.code === 'usage-limit') ? (await a.usageLimit(OWNER, 'codex').catch(() => undefined))?.until : undefined
+    const failed = !ok || !answer ? failure(errors, ms, rest) : undefined
     if (failed?.why === 'offline') await ctx.runMutation(internal.help.setOffline, { offline: true })
     if (failed?.why === 'usage-limit') await ctx.runMutation(internal.help.setResting, { until: failed.until! })
     const recorded: boolean = await ctx.runMutation(internal.help.endJob, {
