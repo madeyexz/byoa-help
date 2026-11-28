@@ -1,20 +1,46 @@
-// What the help agent knows about its job: byoa's AGENTS.md for each job (byoa writes it where Codex reads it), and
-// its one tool. The repository is in the sandbox's template (scripts/template.ts), at REPO.
+// What the help agent knows about its job: byoa's AGENTS.md for each job (byoa writes it where Codex reads it), its one
+// tool, and the setup of each visitor's Sprite, which puts byoa's repository at REPO.
 
-export const REPO = '/home/user/byoa'
+export const REPO = '/home/sprite/byoa'
+export const COMMITS = '/home/sprite/byoa-commits.md'
 export const SITE = 'https://byoa.rippling.computer'
+
+/** The shell command that sets up each new Sprite (the `init` of byoa's Sprites adapter), before any job, with the
+ *  network; the jobs have none. It reads byoa's repository at main and its last 100 commits from GitHub through the
+ *  Sprites Custom API connector `connector` (its connection id, from the Fly.io dashboard), which holds a GitHub
+ *  token that can only read madeyexz/byoa, outside the Sprite; its calls do not share GitHub's limit for unsigned calls
+ *  (60 an hour for each IP address, which many Sprites share). The gateway answers the tarball's redirect to
+ *  codeload.github.com without following it, and curl follows it there. With no connector, or when it fails, it reads GitHub unsigned. ~/.byoa-source
+ *  says which it used. It also puts ripgrep in ~/.local/bin, because a Sprite has none. */
+export function setup(connector?: string): string {
+  const id = connector && /^[A-Za-z0-9_-]+$/.test(connector) ? connector : ''
+  return `set -u
+mkdir -p ~/.local/bin /tmp/rg && curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp/rg --strip-components=1 && install -m 755 /tmp/rg/rg ~/.local/bin/rg || exit 1
+fetch() {
+  rm -rf ${REPO} && mkdir -p ${REPO} || return 1
+  curl -fsSL "$1/repos/madeyexz/byoa/tarball/main" | tar xz -C ${REPO} --strip-components=1 || return 1
+  curl -fsSL "$1/repos/madeyexz/byoa/commits?sha=main&per_page=100" | node -e '
+    let s = ""; process.stdin.on("data", (c) => s += c).on("end", () => {
+      const out = ["# The last 100 commits on main, newest first", ""]
+      for (const c of JSON.parse(s)) out.push("- " + c.commit.committer.date.slice(0, 10) + " " + c.sha.slice(0, 7) + " " + c.commit.message.split("\\n")[0])
+      console.log(out.join("\\n"))
+    })' > ${COMMITS}
+}
+${id ? `fetch https://api.sprites.dev/v1/gateway/custom_api/${id} && echo connector > ~/.byoa-source && exit 0
+` : ''}fetch https://api.github.com && echo unsigned > ~/.byoa-source`
+}
 
 export const AGENTS_MD = `# byoa's help agent
 
 You are the help agent on ${SITE}, the site of byoa ("bring your own agent"). byoa is an open-source library that
 lets an app run its users' own Claude Code, Codex or Grok Build in a sandbox, on each user's own AI plan, with their
 MCP connections and skills. Visitors are developers who want to know what byoa does, whether it fits their app, and
-how to use it. You run on byoa yourself: Codex in an E2B sandbox, started by a Convex backend.
+how to use it. You run on byoa yourself: Codex in a Sprite (a Linux VM on Fly.io), started by a Convex backend.
 
 ## Where the answers are
 
-byoa's whole repository is at \`${REPO}\` (its main branch, from the last template build). Read it before you answer;
-do not answer from memory. Start with:
+byoa's whole repository is at \`${REPO}\` (its main branch, from when this chat started), and its last 100 commits
+are in \`${COMMITS}\` (what changed lately). Read them before you answer; do not answer from memory. Start with:
 
 - \`${REPO}/docs/\`: the docs. \`docs/README.md\` lists the pages. Each page is also on the site:
   \`docs/<page>.md\` is ${SITE}/docs/<page>, and \`docs/README.md\` is ${SITE}/docs.

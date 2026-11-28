@@ -1,6 +1,6 @@
 // The help agent's rules, for strangers on the public site: what the page reads (view) and does (ask), and the limits
 // that keep the owner's ChatGPT plan and the sandbox cost small:
-// - at most MAX_SANDBOXES jobs run at a time (the mail demo uses the other half of the E2B account's 10); the others
+// - at most MAX_SANDBOXES jobs run at a time (the Fly.io organization runs at most 10 Sprites at once); the others
 //   wait in line, first come first served, and the page shows the line;
 // - at most BUDGET_HOURS of sandbox time and DAILY_JOBS answers each day (UTC); then no new question until the next day;
 // - PER_HOUR messages for each visitor each hour, one at a time, each at most MAX_CHARS long;

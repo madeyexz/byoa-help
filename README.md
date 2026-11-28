@@ -1,7 +1,7 @@
 # byoa-help
 
 The help agent in the corner of [byoa.rippling.computer](https://byoa.rippling.computer). A visitor asks a question, and Codex
-answers it in an E2B sandbox, run by [byoa](https://github.com/madeyexz/byoa). Codex reads byoa's docs and code there, and it
+answers it in a [Sprite](https://fly.io/sprites) by Fly.io, run by [byoa](https://github.com/madeyexz/byoa). Codex reads byoa's docs and code there, and it
 can log the visitor's feedback, and the questions it could not answer, for byoa's maintainer. While the chat is closed, the robot
 says so in a speech bubble.
 
@@ -10,9 +10,12 @@ says so in a speech bubble.
   instructions are in `prompt.ts`.
 - **Chat:** `site/help.html` in madeyexz/byoa. The site's build adds it to every page, and it calls `help:view`, `help:ask` and
   `help:clear` through Convex's HTTP API.
-- **Sandbox:** the E2B template `byoa-help` (`scripts/template.ts`). It is byoa's own template plus `rg` and a clone of
-  madeyexz/byoa. The workflow `template.yml` rebuilds it each day. Each job is read-only (`access: 'read-only'`), so Codex can
-  read files but cannot change them or reach the network.
+- **Sandbox:** a Sprite for each visitor's chat, from byoa's Sprites adapter. When the Sprite is new, its setup (`setup`
+  in `prompt.ts`) reads byoa's repository at main and its last 100 commits from GitHub through a Sprites **Custom API
+  connector** with a read-only GitHub token, and puts `rg` in it. The connector keeps the token outside the Sprite, and its calls do not share
+  GitHub's limit for unsigned calls (60 an hour for each IP address). Without a connector (`GITHUB_CONNECTOR`), or when
+  it fails, the setup reads GitHub unsigned; `~/.byoa-source` in the Sprite says which it used. Each job is read-only
+  (`access: 'read-only'`), so Codex can read files but cannot change them or reach the network.
 - **Model:** gpt-6-luna at low effort (`MODEL`, `EFFORT`).
 
 ## Whose plan
@@ -29,7 +32,7 @@ These are deployment settings, with their defaults:
 
 | Setting | Default | What it limits |
 |---|---|---|
-| `MAX_SANDBOXES` | 5 | Jobs at the same time. Other jobs wait in line, oldest first. The mail demo uses the other 5 of the E2B account's 10. |
+| `MAX_SANDBOXES` | 5 | Jobs at the same time. Other jobs wait in line, oldest first. The Fly.io organization runs at most 10 Sprites at once. |
 | `BUDGET_HOURS` | 2 | Sandbox hours each day (UTC). |
 | `DAILY_JOBS` | 300 | Answers each day. |
 | `PER_HOUR` | 20 | Messages per visitor each hour. A visitor has one message in progress at a time. |
@@ -71,11 +74,18 @@ Codex now", then each command Codex runs. Each answer shows its time: in all, un
 npm install
 npm test            # the rules, on convex-test
 npm run typecheck
-npm run template    # E2B_API_KEY: build the sandbox template
 npx convex deploy   # CONVEX_DEPLOY_KEY
 ```
 
-The deployment needs `BYOA_KEY` (32 random bytes as base64) and `E2B_API_KEY`. `POSTHOG_KEY` is optional.
+The deployment needs `BYOA_KEY` (32 random bytes as base64) and `SPRITES_TOKEN` (a Sprites token of the Fly.io
+organization). `GITHUB_CONNECTOR` (the connection id of the Sprites Custom API connector for GitHub) and `POSTHOG_KEY` are optional.
+
+The connector: on GitHub, make a fine-grained token for madeyexz/byoa only, with Contents: Read-only and nothing else.
+(Fly's own GitHub connector asks for read and write access to every repository, so it is not used.) In the Fly.io
+dashboard, open the organization, then Sprites → Connectors → Add connection → **Custom API**: base URL
+`https://api.github.com`, the token in the `Authorization` header with the prefix `Bearer`. On its page, under Access
+Configuration, turn off **Allow all sprites**, turn on **Sprite Labels** with `byoa-app=byoa-help` (the label byoa gives
+this app's Sprites), and save. Set its connection id as `GITHUB_CONNECTOR`.
 
 To sign the owner in (again):
 

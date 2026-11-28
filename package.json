@@ -1,7 +1,7 @@
 {
   "name": "byoa-help",
   "private": true,
-  "description": "The help agent on byoa.rippling.computer: Codex in a sandbox, on byoa, reads byoa's docs and code and logs visitors' feedback.",
+  "description": "The help agent on byoa.rippling.computer: Codex in a Sprite (Fly.io), on byoa, reads byoa's docs and code and logs visitors' feedback.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -10,13 +10,11 @@
   "scripts": {
     "test": "node --test help.test.ts",
     "typecheck": "tsc -p convex && tsc",
-    "deploy": "convex deploy",
-    "template": "node scripts/template.ts"
+    "deploy": "convex deploy"
   },
   "dependencies": {
-    "@madeyexz/byoa": "github:madeyexz/byoa#26ca22d0cc82533d98c5983528672195ba5dee9b",
-    "convex": "^1.51.0",
-    "e2b": "^2.64.0"
+    "@madeyexz/byoa": "github:madeyexz/byoa#d12bc4cc3919f42224ec27ab9620761653ec6586",
+    "convex": "^1.51.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

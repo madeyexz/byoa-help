@@ -6,7 +6,7 @@ import { httpAction } from './_generated/server.js'
 import { agentsFor } from './lib.ts'
 
 const none = (): never => { throw new Error('byoa help: the proxy runs no sandbox') }
-const noSandbox: SandboxProvider = { name: 'e2b', capabilities: { volumes: false }, create: none, resume: none, destroy: none, deleteVolume: none }
+const noSandbox: SandboxProvider = { name: 'sprites', capabilities: { volumes: false }, create: none, resume: none, destroy: none, deleteVolume: none }
 
 const http = httpRouter()
 const proxy = httpAction((ctx, req) => agentsFor(ctx, noSandbox).proxy(req))

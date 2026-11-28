@@ -1,20 +1,20 @@
 'use node'
-// The help agent's byoa calls that need a sandbox, as Node actions (the E2B SDK needs Node): a job that answers one
-// message, forgetting a visitor, and the owner's sign-in. help.ts decides whether a job may run.
+// The help agent's byoa calls that need a sandbox, as Node actions: a job that answers one message, forgetting a
+// visitor, and the owner's sign-in. help.ts decides whether a job may run.
 import { createHash } from 'node:crypto'
-import { e2b } from '@madeyexz/byoa/sandbox/e2b'
+import { sprites } from '@madeyexz/byoa/sandbox/sprites'
 import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
 import type { Doc } from './_generated/dataModel.js'
 import { internalAction, type ActionCtx } from './_generated/server.js'
 import { agentsFor, modelChoice, OWNER } from './lib.ts'
 import { JOB_MS, SAY } from './help.ts'
-import { AGENTS_MD } from './prompt.ts'
+import { AGENTS_MD, setup } from './prompt.ts'
 
-/** The template with byoa's repository in it (scripts/template.ts). */
-const sandbox = () => e2b({ template: process.env.E2B_TEMPLATE || 'byoa-help' })
+/** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector (prompt.ts). */
+const sandbox = () => sprites({ init: setup(process.env.GITHUB_CONNECTOR) })
 const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox())
-/** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or E2B. */
+/** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or Sprites. */
 const conversation = (visitor: string) => createHash('sha256').update(`byoa-help:${visitor}`).digest('hex').slice(0, 32)
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
 

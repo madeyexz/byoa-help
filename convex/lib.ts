@@ -1,5 +1,5 @@
 // byoa for the help agent: one `agents` object for each action or HTTP action, with byoa's state in this deployment
-// (convexStore) and the agent's one tool, log_feedback. The Node actions (agents.ts) give it the E2B sandbox; byoa's
+// (convexStore) and the agent's one tool, log_feedback. The Node actions (agents.ts) give it the Sprites sandbox; byoa's
 // proxy (http.ts) needs no sandbox.
 // Every visitor's chat runs on the owner's ChatGPT plan: one byoa user (OWNER), signed in to Codex once with
 // `codex login --device-auth` (admin.ts). Each visitor's chat is a byoa conversation, with its own kept sandbox.
