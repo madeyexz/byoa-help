@@ -45,6 +45,8 @@ ${id ? `{ fetch ${GATEWAY}/${id} ${REPO} ${COMMITS} && echo connector > ~/.byoa-
 source=$?
 wait $rg || exit 1
 [ -z "$codex" ] || wait $codex
+# Codex is 400 MB of new files: on the disk before a job starts, or the Sprite sleeps
+sync
 exit $source`
 }
 

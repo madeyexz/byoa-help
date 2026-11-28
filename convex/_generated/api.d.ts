@@ -14,6 +14,7 @@ import type * as crons from "../crons.js";
 import type * as help from "../help.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
+import type * as noplace from "../noplace.js";
 import type * as prompt from "../prompt.js";
 import type * as spare from "../spare.js";
 import type * as track from "../track.js";
@@ -31,6 +32,7 @@ declare const fullApi: ApiFromModules<{
   help: typeof help;
   http: typeof http;
   lib: typeof lib;
+  noplace: typeof noplace;
   prompt: typeof prompt;
   spare: typeof spare;
   track: typeof track;

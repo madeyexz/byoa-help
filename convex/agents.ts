@@ -2,7 +2,7 @@
 // The help agent's byoa calls that need a sandbox, as Node actions: a job that answers one message, forgetting a
 // visitor, and the owner's sign-in. help.ts decides whether a job may run.
 import { createHash } from 'node:crypto'
-import type { SandboxProvider } from '@madeyexz/byoa'
+import type { Sandbox, SandboxProvider } from '@madeyexz/byoa'
 import { sprites } from '@madeyexz/byoa/sandbox/sprites'
 import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
@@ -11,24 +11,39 @@ import { internalAction, type ActionCtx } from './_generated/server.js'
 import { agentsFor, modelChoice, OWNER } from './lib.ts'
 import { JOB_MS, SAY } from './help.ts'
 import { AGENTS_MD, refresh } from './prompt.ts'
-import { spriteSetup } from './spare.ts'
+import { noPlace } from './noplace.ts'
+import { PAUSE_MS, REST_MS, spriteSetup } from './spare.ts'
 
 /** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector, and the Codex
  *  that byoa pins (prompt.ts). */
 const newSprites = () => sprites({ init: spriteSetup() })
-/** The label of a Sprite that fillSpare made. */
-const SPARE = 'byoa-spare'
+/** The label of a Sprite that fillSpare made: `byoa-spare=<this deployment>`, so that two deployments in one Fly.io
+ *  organization do not delete each other's. */
+const SPARE = `byoa-spare=${(process.env.CONVEX_CLOUD_URL ?? '').replace(/^https?:\/\//, '').split('.')[0] || '1'}`
 
-/** byoa's Sprites adapter, where a new chat's Sprite is the spare one when there is one (spare.ts): it had its setup
- *  already, so it only wakes and reads the repository again. A sandbox that is not kept (the owner's sign-in, the list
- *  of models) needs no repository, and is a new Sprite. */
-function sandbox(ctx: ActionCtx): SandboxProvider {
+/** A mutation that lost to other transactions too often (Convex's OptimisticConcurrencyControlFailure, when many jobs
+ *  start or end at the same time) runs again a little later. */
+async function sure<T>(f: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await f() } catch (e) {
+      if (i >= 4 || !/OptimisticConcurrencyControl|changed while this mutation was being run/.test((e as Error).message)) throw e
+      await new Promise((r) => setTimeout(r, 100 + Math.random() * 300 * (i + 1)))
+    }
+  }
+}
+
+/** byoa's Sprites adapter, where a new chat's Sprite is a spare one (spare.ts): it had its setup already, so it only
+ *  wakes and reads the repository again. `spare`: the one that help.pump gave the job. When that spare does not wake,
+ *  the chat gets the next one, and after two of them a new Sprite. A sandbox that is not kept (the owner's sign-in,
+ *  the list of models) needs no repository, and is a new Sprite. */
+function sandbox(ctx: ActionCtx, spare?: string): SandboxProvider {
   const inner = newSprites()
   return {
     ...inner,
     async create(o) {
-      const id: string | null = o?.keep ? await ctx.runMutation(internal.spare.take, {}) : null
-      if (id) {
+      for (let i = 0; i < 2 && o?.keep; i++) {
+        const id: string | null = (i === 0 && spare) || (await sure(() => ctx.runMutation(internal.spare.take, {})))
+        if (!id) break
         try {
           const s = await inner.resume(id, { timeoutMs: o?.timeoutMs })
           // the repository again, while byoa prepares the job (about 1.5 s); byoa sets the sandbox's time just before
@@ -39,7 +54,7 @@ function sandbox(ctx: ActionCtx): SandboxProvider {
           )
           return { ...s, setTimeout: async (ms: number) => { await fresh; await s.setTimeout?.(ms) } }
         } catch (e) {
-          // a spare that is gone or does not answer: a new Sprite, as with no spare
+          // a spare that is gone or does not answer
           console.error('spare', (e as Error).message)
           await inner.destroy(id).catch(() => {})
         }
@@ -49,6 +64,7 @@ function sandbox(ctx: ActionCtx): SandboxProvider {
   }
 }
 const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox(ctx))
+
 /** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or Sprites. */
 const conversation = (visitor: string) => createHash('sha256').update(`byoa-help:${visitor}`).digest('hex').slice(0, 32)
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
@@ -83,7 +99,7 @@ export const runJob = internalAction({
     if (!j || j.state !== 'running') return
     let n = 0, ok = false, answer = '', last = '', usage: any, ready: number | undefined, resumed: boolean | undefined
     const errors: { code?: string; message: string }[] = []
-    const a = agents(ctx)
+    const a = agentsFor(ctx, sandbox(ctx, j.spare))
     // the trace's steps: each tool call, with its result when it comes
     const steps: { t: number; name: string; server?: string; input: string; ok?: boolean; output?: string; ms?: number }[] = []
     const calls = new Map<string, (typeof steps)[number]>()
@@ -105,6 +121,11 @@ export const runJob = internalAction({
       errors.push({ code: 'sandbox', message: (e as Error).message })
       console.error('job', (e as Error).message)
     }
+    // Fly.io had no place for a new Sprite: the job goes back to its place in line, and the visitor sees the line
+    if (ready === undefined && errors.some((e) => noPlace(e.message)) && (await sure(() => ctx.runMutation(internal.help.requeue, { job, afterMs: 10_000 })))) {
+      console.log('job: no place at Fly.io, back in line', errors.at(-1)?.message.slice(0, 200))
+      return
+    }
     const ms = Date.now() - t0
     answer = (answer || last).trim()
     // a used-up plan: byoa keeps it until the plan resets (Codex's own time, else 15 minutes) and starts no job until then
@@ -112,10 +133,10 @@ export const runJob = internalAction({
     const failed = !ok || !answer ? failure(errors, ms, rest) : undefined
     if (failed?.why === 'offline') await ctx.runMutation(internal.help.setOffline, { offline: true })
     if (failed?.why === 'usage-limit') await ctx.runMutation(internal.help.setResting, { until: failed.until! })
-    const recorded: boolean = await ctx.runMutation(internal.help.endJob, {
+    const recorded: boolean = await sure(() => ctx.runMutation(internal.help.endJob, {
       job, ok: !failed, answer: failed ? failed.text : clip(answer, 12_000), until: failed?.until,
       sandboxMs: ready, codexMs: ready === undefined ? undefined : ms - ready,
-    })
+    }))
     if (recorded) {
       const trace = {
         at: Date.now(), visitor: conversation(j.visitor), page: j.page, question: j.text, answer: clip(answer || failed?.text || '', 12_000), ok: !failed,
@@ -144,35 +165,76 @@ export const forget = internalAction({
   },
 })
 
-/** Makes the spare Sprite when there is none (after a new chat took it, and from help.sweep every minute), and deletes
- *  the Sprites of spares that are too old. Then it deletes each spare Sprite at Fly.io that no row knows. */
+/** Deletes each spare Sprite at Fly.io that no row knows (spare.known) and that was made at a time that `stray` says
+ *  is no one's. */
+async function deleteStrays(ctx: ActionCtx, inner: SandboxProvider, stray: (made: number) => boolean): Promise<void> {
+  const all: { name: string; labels?: string[]; created_at: string }[] = []
+  for (let token: string | undefined, i = 0; i < 20; i++) {
+    const res = await fetch(`https://api.sprites.dev/v1/sprites?prefix=byoa-&max_results=500${token ? `&continuation_token=${encodeURIComponent(token)}` : ''}`, { headers: { Authorization: `Bearer ${process.env.SPRITES_TOKEN}` }, signal: AbortSignal.timeout(60_000) })
+    // without the whole list, a Sprite of a row could look gone
+    if (!res.ok) return
+    const page = (await res.json()) as { sprites?: typeof all; has_more?: boolean; next_continuation_token?: string }
+    all.push(...(page.sprites ?? []))
+    token = page.has_more ? page.next_continuation_token : undefined
+    if (!token) break
+    if (i === 19) return
+  }
+  const known: string[] = await ctx.runMutation(internal.spare.known, { alive: all.map((x) => x.name) })
+  for (const x of all) {
+    if (x.labels?.includes(SPARE) && !known.includes(x.name) && stray(Date.parse(x.created_at))) await inner.destroy(x.name).catch(() => {})
+  }
+}
+
+/** A new Sprite's setup takes 10 to 15 s. Some new Sprites have a disk at Fly.io that gives errors or is very slow
+ *  (their setup, which ends with `sync`, then took 1 to 3 minutes at 3 MB/s; measured 2026-11-28), and jobs on them
+ *  failed. So a spare whose setup is not done after this long is deleted, and the next try makes another. */
+const SETUP_MS = 45_000
+
+/** Makes one spare Sprite when there are too few (help.pump asks for it: after a new chat took one, after each job, and
+ *  every minute), and deletes the Sprites of spares that are too old. With that one made, it has the pump ask for the
+ *  next. Then it deletes each spare Sprite at Fly.io that no row knows. */
 export const fillSpare = internalAction({
   args: {},
   handler: async (ctx): Promise<void> => {
     const inner = newSprites()
-    const { row, old }: { row: Id<'spares'> | null; old: string[] } = await ctx.runMutation(internal.spare.begin, {})
+    const began = Date.now()
+    const { row, old }: { row: Id<'spares'> | null; old: string[] } = await sure(() => ctx.runMutation(internal.spare.begin, {}))
     for (const id of old) await inner.destroy(id).catch((e) => console.error('spare: old', (e as Error).message))
     if (!row) return
-    let id: string
+    let s: Sandbox
     try {
-      const s = await inner.create({ labels: { 'byoa-app': 'byoa-help', [SPARE]: '1' }, keep: true, timeoutMs: 2 * 60_000 })
-      id = s.id
-      // it sleeps now, with its files, until a chat takes it
-      await s.pause().catch(() => {})
+      const [key, value] = SPARE.split('=') as [string, string]
+      s = await Promise.race([
+        inner.create({ labels: { 'byoa-app': 'byoa-help', [key]: value }, keep: true, timeoutMs: 2 * 60_000 }),
+        new Promise<never>((_, no) => setTimeout(() => no(new Error(`spare: the Sprite's setup took more than ${SETUP_MS / 1000} s`)), SETUP_MS)),
+      ])
     } catch (e) {
-      await ctx.runMutation(internal.spare.failed, { row })
+      const refused = noPlace((e as Error).message)
+      // the Sprite that was too slow is still at its setup, and loads the disks for the next one: it goes now. Before
+      // the row goes, so that no other spare Sprite is as new as this one
+      if (!refused) await deleteStrays(ctx, inner, (made) => made > began - 10_000).catch(() => {})
+      await ctx.runMutation(internal.spare.failed, { row, refused })
+      // no place at Fly.io now: help.pump asks again, within a minute
+      if (refused) { console.log('spare: no place at Fly.io now'); return }
+      // a new Sprite that failed in its setup, or was too slow: the next try is soon, not at the next minute
+      await ctx.scheduler.runAfter(5000, internal.help.kick, {})
       throw e
     }
+    const id = s.id
     if (!(await ctx.runMutation(internal.spare.ready, { row, sprite: id }))) { await inner.destroy(id); return }
+    // a chat that waits for this one gets it now, awake, and the next one is made
+    await ctx.runMutation(internal.help.kick, {})
+    // no chat took it: it sleeps, with its files, until one does. While it goes to sleep, none takes it (spare.rest):
+    // a Sprite that had to wake at that moment did not answer
+    if (await ctx.runMutation(internal.spare.rest, { row })) {
+      await s.pause().catch(() => {})
+      // the next spare after the pause, and a chat can get this one after its rest
+      await ctx.scheduler.runAfter(PAUSE_MS + 500, internal.help.kick, {})
+      await ctx.scheduler.runAfter(REST_MS + 500, internal.help.kick, {})
+    }
 
     // an action that died after it made a Sprite left it with no row: after 10 minutes, it is no one's
-    const res = await fetch('https://api.sprites.dev/v1/sprites?prefix=byoa-&max_results=500', { headers: { Authorization: `Bearer ${process.env.SPRITES_TOKEN}` }, signal: AbortSignal.timeout(60_000) })
-    if (!res.ok) return
-    const all = ((await res.json()) as { sprites?: { name: string; labels?: string[]; created_at: string }[] }).sprites ?? []
-    const known: string[] = await ctx.runMutation(internal.spare.known, { alive: all.map((x) => x.name) })
-    for (const x of all) {
-      if (x.labels?.includes(`${SPARE}=1`) && !known.includes(x.name) && Date.parse(x.created_at) < Date.now() - 10 * 60_000) await inner.destroy(x.name).catch(() => {})
-    }
+    await deleteStrays(ctx, inner, (made) => made < Date.now() - 10 * 60_000)
   },
 })
 

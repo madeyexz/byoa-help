@@ -18,10 +18,25 @@ says so in a speech bubble.
   setup installs the Codex that byoa pins (a Sprite's own Codex is older), so a new Sprite is ready in about 10 seconds.
   Each job is read-only
   (`access: 'read-only'`), so Codex can read files but cannot change them or reach the network.
-- **Spare Sprite:** one Sprite is made ahead of time, with its setup done, and sleeps (`spare.ts`). A new chat takes it,
-  so its Sprite only wakes (1 to 2 seconds, not 10) and reads the repository again while byoa prepares the job, and the
-  next spare is made. A new visitor's sandbox is then ready in 4 to 6 seconds. A spare
-  is made again after 12 hours, or when the setup changes. `SPARE=0` turns it off.
+- **Spare Sprites:** twenty Sprites (`SPARES`) are made ahead of time, with their setup done, and sleep, which costs
+  only their disk (`spare.ts`). A new chat's job gets one, so its Sprite only wakes (1 to 2 seconds, not 10) and reads
+  the repository again while byoa prepares the job, and the next spare is made. A new visitor's sandbox is then ready
+  in 4 to 8 seconds. When a spare does not wake, the chat gets the next one. A spare is made again after 12 hours, or
+  when the setup changes. `SPARES=0` turns them off.
+- **One new Sprite at a time:** a Sprite's setup writes about 600 MB (Codex is a 300 MB program). When several new
+  Sprites did that at the same time, Fly.io's disks gave errors or became very slow, and the jobs on them failed
+  (2 of 6, measured 2026-11-28); jobs on spares did not. So only the spares are new Sprites, and they are made one at
+  a time: a spare whose setup takes more than 45 seconds is left, and another is made. With no spare ready, a new
+  chat's job waits in line for the next one, which it gets at once, awake (about 15 seconds for each). Only when no
+  spare came for 3 minutes does a job make its own Sprite.
+- **The line:** two limits decide how many jobs run at the same time. Convex runs 8 scheduled functions at once on the
+  Free and Starter plans (256 on Professional), and each job is one. Fly.io runs at most 10 Sprites of an organization
+  at the same time, and makes at most 10 new ones a minute (Pay As You Go). So at most `MAX_SANDBOXES` (7) Sprites run
+  at once: the jobs, and the spare that is being made. The other jobs wait in line, oldest first,
+  and the page shows the visitor's place. When Fly.io refuses a new Sprite all the same (its answer 429), the job goes
+  back to its place in line and starts again 10 seconds later, for up to 2 minutes; the visitor sees the line, not an
+  error. A Sprite that wakes (a follow-up, or a spare) is never refused. With the twenty spares used up, about 4 new
+  visitors a minute get a Sprite; the others wait in line.
 - **Model:** gpt-6-luna at low effort (`MODEL`, `EFFORT`).
 
 ## Whose plan
@@ -38,7 +53,8 @@ These are deployment settings, with their defaults:
 
 | Setting | Default | What it limits |
 |---|---|---|
-| `MAX_SANDBOXES` | 5 | Jobs at the same time. Other jobs wait in line, oldest first. The Fly.io organization runs at most 10 Sprites at once. |
+| `MAX_SANDBOXES` | 7 | Sprites that run at the same time: jobs, and the spare that is being made. Other jobs wait in line, oldest first. Convex runs 8 scheduled functions at once (Free and Starter plans); on Professional, set 9, because the Fly.io organization runs at most 10 Sprites at once. |
+| `SPARES` | 20 | Spare Sprites that sleep, ready for new chats (50 at most). `0`: none, and each new chat makes its own Sprite. |
 | `BUDGET_HOURS` | 2 | Sandbox hours each day (UTC). |
 | `DAILY_JOBS` | 300 | Answers each day. |
 | `PER_HOUR` | 20 | Messages per visitor each hour. A visitor has one message in progress at a time. |
@@ -84,7 +100,7 @@ npx convex deploy   # CONVEX_DEPLOY_KEY
 ```
 
 The deployment needs `BYOA_KEY` (32 random bytes as base64) and `SPRITES_TOKEN` (a Sprites token of the Fly.io
-organization). `GITHUB_CONNECTOR` (the connection id of the Sprites Custom API connector for GitHub), `POSTHOG_KEY` and `SPARE` (`0`: no spare Sprite) are optional.
+organization). `GITHUB_CONNECTOR` (the connection id of the Sprites Custom API connector for GitHub) and `POSTHOG_KEY` are optional.
 
 The connector: on GitHub, make a fine-grained token for madeyexz/byoa only, with Contents: Read-only and nothing else.
 (Fly's own GitHub connector asks for read and write access to every repository, so it is not used.) In the Fly.io
