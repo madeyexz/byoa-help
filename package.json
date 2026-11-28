@@ -13,7 +13,7 @@
     "deploy": "convex deploy"
   },
   "dependencies": {
-    "@madeyexz/byoa": "github:madeyexz/byoa#d12bc4cc3919f42224ec27ab9620761653ec6586",
+    "@madeyexz/byoa": "github:madeyexz/byoa#acf244900ca4cbb7cf951a6bbb576a55194df497",
     "convex": "^1.51.0"
   },
   "devDependencies": {

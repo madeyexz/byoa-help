@@ -2,6 +2,7 @@
 // The help agent's byoa calls that need a sandbox, as Node actions: a job that answers one message, forgetting a
 // visitor, and the owner's sign-in. help.ts decides whether a job may run.
 import { createHash } from 'node:crypto'
+import { PINS } from '@madeyexz/byoa'
 import { sprites } from '@madeyexz/byoa/sandbox/sprites'
 import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
@@ -12,7 +13,7 @@ import { JOB_MS, SAY } from './help.ts'
 import { AGENTS_MD, setup } from './prompt.ts'
 
 /** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector (prompt.ts). */
-const sandbox = () => sprites({ init: setup(process.env.GITHUB_CONNECTOR) })
+const sandbox = () => sprites({ init: setup(process.env.GITHUB_CONNECTOR, PINS.codex) })
 const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox())
 /** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or Sprites. */
 const conversation = (visitor: string) => createHash('sha256').update(`byoa-help:${visitor}`).digest('hex').slice(0, 32)

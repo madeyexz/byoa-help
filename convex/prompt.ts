@@ -10,24 +10,36 @@ export const SITE = 'https://byoa.rippling.computer'
  *  Sprites Custom API connector `connector` (its connection id, from the Fly.io dashboard), which holds a GitHub
  *  token that can only read madeyexz/byoa, outside the Sprite; its calls do not share GitHub's limit for unsigned calls
  *  (60 an hour for each IP address, which many Sprites share). The gateway answers the tarball's redirect to
- *  codeload.github.com without following it, and curl follows it there. With no connector, or when it fails, it reads GitHub unsigned. ~/.byoa-source
- *  says which it used. It also puts ripgrep in ~/.local/bin, because a Sprite has none. */
-export function setup(connector?: string): string {
+ *  codeload.github.com without following it, and curl follows it there. With no connector, or when it fails, it reads
+ *  GitHub unsigned. ~/.byoa-source says which it used. It also puts ripgrep in ~/.local/bin, because a Sprite has none.
+ *
+ *  The downloads run at the same time, and so does the install of the Codex that byoa pins (`codex`: its version,
+ *  byoa's PINS.codex), which takes the longest, about 7 s: a Sprite's own Codex is older, and byoa uses the `codex` on
+ *  the PATH when it is the pinned version. When this install fails, byoa installs Codex itself. */
+export function setup(connector?: string, codex?: string): string {
   const id = connector && /^[A-Za-z0-9_-]+$/.test(connector) ? connector : ''
+  const pin = codex && /^[0-9A-Za-z.-]+$/.test(codex) ? codex : ''
   return `set -u
-mkdir -p ~/.local/bin /tmp/rg && curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp/rg --strip-components=1 && install -m 755 /tmp/rg/rg ~/.local/bin/rg || exit 1
+mkdir -p ~/.local/bin /tmp/rg
+(curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp/rg --strip-components=1 && install -m 755 /tmp/rg/rg ~/.local/bin/rg) & rg=$!
+${pin ? `(npm install -g --prefix ~/.byoa-help/codex --no-audit --no-fund --loglevel=error @openai/codex@${pin} >/dev/null 2>&1 && ln -sf ~/.byoa-help/codex/bin/codex ~/.local/bin/codex) & codex=$!` : 'codex='}
 fetch() {
   rm -rf ${REPO} && mkdir -p ${REPO} || return 1
-  curl -fsSL "$1/repos/madeyexz/byoa/tarball/main" | tar xz -C ${REPO} --strip-components=1 || return 1
+  (curl -fsSL "$1/repos/madeyexz/byoa/tarball/main" | tar xz -C ${REPO} --strip-components=1) & tarball=$!
   curl -fsSL "$1/repos/madeyexz/byoa/commits?sha=main&per_page=100" | node -e '
     let s = ""; process.stdin.on("data", (c) => s += c).on("end", () => {
       const out = ["# The last 100 commits on main, newest first", ""]
       for (const c of JSON.parse(s)) out.push("- " + c.commit.committer.date.slice(0, 10) + " " + c.sha.slice(0, 7) + " " + c.commit.message.split("\\n")[0])
       console.log(out.join("\\n"))
     })' > ${COMMITS}
+  commits=$?
+  wait $tarball && [ $commits = 0 ]
 }
-${id ? `fetch https://api.sprites.dev/v1/gateway/custom_api/${id} && echo connector > ~/.byoa-source && exit 0
-` : ''}fetch https://api.github.com && echo unsigned > ~/.byoa-source`
+${id ? `{ fetch https://api.sprites.dev/v1/gateway/custom_api/${id} && echo connector > ~/.byoa-source; } || ` : ''}{ fetch https://api.github.com && echo unsigned > ~/.byoa-source; }
+source=$?
+wait $rg || exit 1
+[ -z "$codex" ] || wait $codex
+exit $source`
 }
 
 export const AGENTS_MD = `# byoa's help agent

@@ -14,7 +14,9 @@ says so in a speech bubble.
   in `prompt.ts`) reads byoa's repository at main and its last 100 commits from GitHub through a Sprites **Custom API
   connector** with a read-only GitHub token, and puts `rg` in it. The connector keeps the token outside the Sprite, and its calls do not share
   GitHub's limit for unsigned calls (60 an hour for each IP address). Without a connector (`GITHUB_CONNECTOR`), or when
-  it fails, the setup reads GitHub unsigned; `~/.byoa-source` in the Sprite says which it used. Each job is read-only
+  it fails, the setup reads GitHub unsigned; `~/.byoa-source` in the Sprite says which it used. At the same time, the
+  setup installs the Codex that byoa pins (a Sprite's own Codex is older), so a new Sprite is ready in about 10 seconds.
+  Each job is read-only
   (`access: 'read-only'`), so Codex can read files but cannot change them or reach the network.
 - **Model:** gpt-6-luna at low effort (`MODEL`, `EFFORT`).
 
