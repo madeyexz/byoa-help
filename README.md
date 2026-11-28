@@ -18,6 +18,10 @@ says so in a speech bubble.
   setup installs the Codex that byoa pins (a Sprite's own Codex is older), so a new Sprite is ready in about 10 seconds.
   Each job is read-only
   (`access: 'read-only'`), so Codex can read files but cannot change them or reach the network.
+- **Spare Sprite:** one Sprite is made ahead of time, with its setup done, and sleeps (`spare.ts`). A new chat takes it,
+  so its Sprite only wakes (1 to 2 seconds, not 10) and reads the repository again while byoa prepares the job, and the
+  next spare is made. A new visitor's sandbox is then ready in 4 to 6 seconds. A spare
+  is made again after 12 hours, or when the setup changes. `SPARE=0` turns it off.
 - **Model:** gpt-6-luna at low effort (`MODEL`, `EFFORT`).
 
 ## Whose plan
@@ -80,7 +84,7 @@ npx convex deploy   # CONVEX_DEPLOY_KEY
 ```
 
 The deployment needs `BYOA_KEY` (32 random bytes as base64) and `SPRITES_TOKEN` (a Sprites token of the Fly.io
-organization). `GITHUB_CONNECTOR` (the connection id of the Sprites Custom API connector for GitHub) and `POSTHOG_KEY` are optional.
+organization). `GITHUB_CONNECTOR` (the connection id of the Sprites Custom API connector for GitHub), `POSTHOG_KEY` and `SPARE` (`0`: no spare Sprite) are optional.
 
 The connector: on GitHub, make a fine-grained token for madeyexz/byoa only, with Contents: Read-only and nothing else.
 (Fly's own GitHub connector asks for read and write access to every repository, so it is not used.) In the Fly.io

@@ -2,19 +2,53 @@
 // The help agent's byoa calls that need a sandbox, as Node actions: a job that answers one message, forgetting a
 // visitor, and the owner's sign-in. help.ts decides whether a job may run.
 import { createHash } from 'node:crypto'
-import { PINS } from '@madeyexz/byoa'
+import type { SandboxProvider } from '@madeyexz/byoa'
 import { sprites } from '@madeyexz/byoa/sandbox/sprites'
 import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
-import type { Doc } from './_generated/dataModel.js'
+import type { Doc, Id } from './_generated/dataModel.js'
 import { internalAction, type ActionCtx } from './_generated/server.js'
 import { agentsFor, modelChoice, OWNER } from './lib.ts'
 import { JOB_MS, SAY } from './help.ts'
-import { AGENTS_MD, setup } from './prompt.ts'
+import { AGENTS_MD, refresh } from './prompt.ts'
+import { spriteSetup } from './spare.ts'
 
-/** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector (prompt.ts). */
-const sandbox = () => sprites({ init: setup(process.env.GITHUB_CONNECTOR, PINS.codex) })
-const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox())
+/** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector, and the Codex
+ *  that byoa pins (prompt.ts). */
+const newSprites = () => sprites({ init: spriteSetup() })
+/** The label of a Sprite that fillSpare made. */
+const SPARE = 'byoa-spare'
+
+/** byoa's Sprites adapter, where a new chat's Sprite is the spare one when there is one (spare.ts): it had its setup
+ *  already, so it only wakes and reads the repository again. A sandbox that is not kept (the owner's sign-in, the list
+ *  of models) needs no repository, and is a new Sprite. */
+function sandbox(ctx: ActionCtx): SandboxProvider {
+  const inner = newSprites()
+  return {
+    ...inner,
+    async create(o) {
+      const id: string | null = o?.keep ? await ctx.runMutation(internal.spare.take, {}) : null
+      if (id) {
+        try {
+          const s = await inner.resume(id, { timeoutMs: o?.timeoutMs })
+          // the repository again, while byoa prepares the job (about 1.5 s); byoa sets the sandbox's time just before
+          // it starts Codex, and that waits for this, so Codex never reads a repository that changes
+          const fresh = s.run(refresh(process.env.GITHUB_CONNECTOR), { timeoutMs: 30_000 }).then(
+            (r) => { if (r.exitCode !== 0) console.error('spare: the repository is the one from its setup', r.stderr.slice(-300)) },
+            (e) => console.error('spare: the repository is the one from its setup', (e as Error).message),
+          )
+          return { ...s, setTimeout: async (ms: number) => { await fresh; await s.setTimeout?.(ms) } }
+        } catch (e) {
+          // a spare that is gone or does not answer: a new Sprite, as with no spare
+          console.error('spare', (e as Error).message)
+          await inner.destroy(id).catch(() => {})
+        }
+      }
+      return inner.create(o)
+    },
+  }
+}
+const agents = (ctx: ActionCtx) => agentsFor(ctx, sandbox(ctx))
 /** A visitor's conversation id: a hash, so the visitor id (the key to their chat) is not in byoa's keys or Sprites. */
 const conversation = (visitor: string) => createHash('sha256').update(`byoa-help:${visitor}`).digest('hex').slice(0, 32)
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
@@ -107,6 +141,38 @@ export const forget = internalAction({
   handler: async (ctx, { visitor, keepRows }): Promise<void> => {
     await agents(ctx).deleteConversation(OWNER, conversation(visitor)).catch((e) => console.error('forget', (e as Error).message))
     if (!keepRows) await ctx.runMutation(internal.help.drop, { visitor })
+  },
+})
+
+/** Makes the spare Sprite when there is none (after a new chat took it, and from help.sweep every minute), and deletes
+ *  the Sprites of spares that are too old. Then it deletes each spare Sprite at Fly.io that no row knows. */
+export const fillSpare = internalAction({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const inner = newSprites()
+    const { row, old }: { row: Id<'spares'> | null; old: string[] } = await ctx.runMutation(internal.spare.begin, {})
+    for (const id of old) await inner.destroy(id).catch((e) => console.error('spare: old', (e as Error).message))
+    if (!row) return
+    let id: string
+    try {
+      const s = await inner.create({ labels: { 'byoa-app': 'byoa-help', [SPARE]: '1' }, keep: true, timeoutMs: 2 * 60_000 })
+      id = s.id
+      // it sleeps now, with its files, until a chat takes it
+      await s.pause().catch(() => {})
+    } catch (e) {
+      await ctx.runMutation(internal.spare.failed, { row })
+      throw e
+    }
+    if (!(await ctx.runMutation(internal.spare.ready, { row, sprite: id }))) { await inner.destroy(id); return }
+
+    // an action that died after it made a Sprite left it with no row: after 10 minutes, it is no one's
+    const res = await fetch('https://api.sprites.dev/v1/sprites?prefix=byoa-&max_results=500', { headers: { Authorization: `Bearer ${process.env.SPRITES_TOKEN}` }, signal: AbortSignal.timeout(60_000) })
+    if (!res.ok) return
+    const all = ((await res.json()) as { sprites?: { name: string; labels?: string[]; created_at: string }[] }).sprites ?? []
+    const known: string[] = await ctx.runMutation(internal.spare.known, { alive: all.map((x) => x.name) })
+    for (const x of all) {
+      if (x.labels?.includes(`${SPARE}=1`) && !known.includes(x.name) && Date.parse(x.created_at) < Date.now() - 10 * 60_000) await inner.destroy(x.name).catch(() => {})
+    }
   },
 })
 

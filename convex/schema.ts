@@ -39,6 +39,8 @@ export default defineSchema({
   }).index('by_at', ['at']),
   // sandbox time and jobs of each day (UTC)
   days: defineTable({ day: v.string(), ms: v.number(), jobs: v.number() }).index('by_day', ['day']),
+  // the spare Sprite that the next new chat takes (spare.ts); `v`: the setup it has
+  spares: defineTable({ state: v.union(v.literal('making'), v.literal('ready'), v.literal('taken')), sprite: v.optional(v.string()), v: v.string(), at: v.number() }),
   // `offline`: the owner's ChatGPT login stopped working (signed out or expired); a new sign-in clears it.
   // `restingUntil`: the owner's ChatGPT plan reached its usage limit, which resets then
   status: defineTable({ offline: v.boolean(), restingUntil: v.optional(v.number()), at: v.number() }),

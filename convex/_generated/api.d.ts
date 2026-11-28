@@ -15,6 +15,7 @@ import type * as help from "../help.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
 import type * as prompt from "../prompt.js";
+import type * as spare from "../spare.js";
 import type * as track from "../track.js";
 
 import type {
@@ -31,6 +32,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   lib: typeof lib;
   prompt: typeof prompt;
+  spare: typeof spare;
   track: typeof track;
 }>;
 

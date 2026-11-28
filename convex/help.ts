@@ -10,6 +10,7 @@
 import { ConvexError, v } from 'convex/values'
 import { internal } from './_generated/api.js'
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js'
+import { spareWanted } from './spare.ts'
 
 const num = (k: string, d: number) => { const n = Number(process.env[k]); return process.env[k] && Number.isFinite(n) ? n : d }
 const limits = () => ({
@@ -224,7 +225,8 @@ async function dropChat(ctx: MutationCtx, visitor: string) {
   }
 }
 
-/** Every minute (crons.ts): fails jobs whose action died, forgets visitors after an hour, and starts the jobs in line. */
+/** Every minute (crons.ts): fails jobs whose action died, forgets visitors after an hour, starts the jobs in line, and
+ *  has a spare Sprite made when there is none (spare.ts). */
 export const sweep = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -244,6 +246,7 @@ export const sweep = internalMutation({
       await ctx.db.patch(r._id, { seen: now - FORGET_MS + 10 * 60_000 })
       await ctx.scheduler.runAfter(0, internal.agents.forget, { visitor: r.visitor })
     }
+    if (await spareWanted(ctx, now)) await ctx.scheduler.runAfter(0, internal.agents.fillSpare, {})
     await pump(ctx)
   },
 })
