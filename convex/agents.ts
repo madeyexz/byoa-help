@@ -14,7 +14,7 @@ import { AGENTS_MD, refresh } from './prompt.ts'
 import { noPlace } from './noplace.ts'
 import { PAUSE_MS, REST_MS, spriteSetup } from './spare.ts'
 
-/** Each visitor's Sprite gets byoa's repository at main, and its commits, through the GitHub connector, and the Codex
+/** Each visitor's Sprite gets byoa's repository at main, through the GitHub connector, and the Codex
  *  that byoa pins (prompt.ts). */
 const newSprites = () => sprites({ init: spriteSetup() })
 /** The label of a Sprite that fillSpare made: `byoa-spare=<this deployment>`, so that two deployments in one Fly.io

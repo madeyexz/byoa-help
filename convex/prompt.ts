@@ -2,28 +2,18 @@
 // tool, and the setup of each visitor's Sprite, which puts byoa's repository at REPO.
 
 export const REPO = '/home/sprite/byoa'
-export const COMMITS = '/home/sprite/byoa-commits.md'
 export const SITE = 'https://byoa.rippling.computer'
 
 const GATEWAY = 'https://api.sprites.dev/v1/gateway/custom_api'
 const connectorId = (connector?: string) => (connector && /^[A-Za-z0-9_-]+$/.test(connector) ? connector : '')
-/** The shell function `fetch <GitHub API> <folder> <file>`: byoa's repository at main into the folder, and its last
- *  100 commits into the file, at the same time. */
+/** The shell function `fetch <GitHub API> <folder>`: byoa's repository at main into the folder. */
 const FETCH = `fetch() {
   rm -rf "$2" && mkdir -p "$2" || return 1
-  (curl -fsSL "$1/repos/madeyexz/byoa/tarball/main" | tar xz -C "$2" --strip-components=1) & tarball=$!
-  curl -fsSL "$1/repos/madeyexz/byoa/commits?sha=main&per_page=100" | node -e '
-    let s = ""; process.stdin.on("data", (c) => s += c).on("end", () => {
-      const out = ["# The last 100 commits on main, newest first", ""]
-      for (const c of JSON.parse(s)) out.push("- " + c.commit.committer.date.slice(0, 10) + " " + c.sha.slice(0, 7) + " " + c.commit.message.split("\\n")[0])
-      console.log(out.join("\\n"))
-    })' > "$3"
-  commits=$?
-  wait $tarball && [ $commits = 0 ]
+  curl -fsSL "$1/repos/madeyexz/byoa/tarball/main" | tar xz -C "$2" --strip-components=1
 }`
 
 /** The shell command that sets up each new Sprite (the `init` of byoa's Sprites adapter), before any job, with the
- *  network; the jobs have none. It reads byoa's repository at main and its last 100 commits from GitHub through the
+ *  network; the jobs have none. It reads byoa's repository at main from GitHub through the
  *  Sprites Custom API connector `connector` (its connection id, from the Fly.io dashboard), which holds a GitHub
  *  token that can only read madeyexz/byoa, outside the Sprite; its calls do not share GitHub's limit for unsigned calls
  *  (60 an hour for each IP address, which many Sprites share). The gateway answers the tarball's redirect to
@@ -41,7 +31,7 @@ mkdir -p ~/.local/bin /tmp/rg
 (curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-unknown-linux-musl.tar.gz | tar xz -C /tmp/rg --strip-components=1 && install -m 755 /tmp/rg/rg ~/.local/bin/rg) & rg=$!
 ${pin ? `(npm install -g --prefix ~/.byoa-help/codex --no-audit --no-fund --loglevel=error @openai/codex@${pin} >/dev/null 2>&1 && ln -sf ~/.byoa-help/codex/bin/codex ~/.local/bin/codex) & codex=$!` : 'codex='}
 ${FETCH}
-${id ? `{ fetch ${GATEWAY}/${id} ${REPO} ${COMMITS} && echo connector > ~/.byoa-source; } || ` : ''}{ fetch https://api.github.com ${REPO} ${COMMITS} && echo unsigned > ~/.byoa-source; }
+${id ? `{ fetch ${GATEWAY}/${id} ${REPO} && echo connector > ~/.byoa-source; } || ` : ''}{ fetch https://api.github.com ${REPO} && echo unsigned > ~/.byoa-source; }
 source=$?
 wait $rg || exit 1
 [ -z "$codex" ] || wait $codex
@@ -50,12 +40,12 @@ sync
 exit $source`
 }
 
-/** The shell command that reads byoa's repository and commits again, in a Sprite that had its setup some time ago (the
+/** The shell command that reads byoa's repository again, in a Sprite that had its setup some time ago (the
  *  spare, spare.ts), so that a chat has main as it is when the chat starts. It takes about a second. When it fails,
  *  the copy from the setup stays. */
 export function refresh(connector?: string): string {
   const id = connectorId(connector)
-  const again = (api: string, source: string) => `{ fetch ${api} ${REPO}.new ${COMMITS}.new && rm -rf ${REPO} && mv ${REPO}.new ${REPO} && mv ${COMMITS}.new ${COMMITS} && echo ${source} > ~/.byoa-source; }`
+  const again = (api: string, source: string) => `{ fetch ${api} ${REPO}.new && rm -rf ${REPO} && mv ${REPO}.new ${REPO} && echo ${source} > ~/.byoa-source; }`
   return `set -u
 ${FETCH}
 ${id ? `${again(`${GATEWAY}/${id}`, 'connector')} || ` : ''}${again('https://api.github.com', 'unsigned')}`
@@ -70,8 +60,8 @@ how to use it. You run on byoa yourself: Codex in a Sprite (a Linux VM on Fly.io
 
 ## Where the answers are
 
-byoa's whole repository is at \`${REPO}\` (its main branch, from when this chat started), and its last 100 commits
-are in \`${COMMITS}\` (what changed lately). Read them before you answer; do not answer from memory. Start with:
+byoa's whole repository is at \`${REPO}\` (its main branch, from when this chat started). It is a copy of the files,
+with no Git history. Read it before you answer; do not answer from memory. Start with:
 
 - \`${REPO}/docs/\`: the docs. \`docs/README.md\` lists the pages. Each page is also on the site:
   \`docs/<page>.md\` is ${SITE}/docs/<page>, and \`docs/README.md\` is ${SITE}/docs.

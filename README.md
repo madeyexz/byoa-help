@@ -11,7 +11,7 @@ says so in a speech bubble.
 - **Chat:** `site/help.html` in madeyexz/byoa. The site's build adds it to every page, and it calls `help:view`, `help:ask` and
   `help:clear` through Convex's HTTP API.
 - **Sandbox:** a Sprite for each visitor's chat, from byoa's Sprites adapter. When the Sprite is new, its setup (`setup`
-  in `prompt.ts`) reads byoa's repository at main and its last 100 commits from GitHub through a Sprites **Custom API
+  in `prompt.ts`) reads byoa's repository at main from GitHub through a Sprites **Custom API
   connector** with a read-only GitHub token, and puts `rg` in it. The connector keeps the token outside the Sprite, and its calls do not share
   GitHub's limit for unsigned calls (60 an hour for each IP address). Without a connector (`GITHUB_CONNECTOR`), or when
   it fails, the setup reads GitHub unsigned; `~/.byoa-source` in the Sprite says which it used. At the same time, the
